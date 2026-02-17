@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bitburner MCP Dashboard</title>
+  <link rel="stylesheet" href="/dashboard/dashboard.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>Bitburner MCP Dashboard</h1>
+    <p>Live server status and event stream.</p>
+  </header>
+
+  <main class="layout">
+    <section class="panel">
+      <h2>Server Status</h2>
+      <div class="status-grid">
+        <div class="status-item"><span>Bitburner</span><strong id="bitburner-status">--</strong></div>
+        <div class="status-item"><span>Dashboard WS</span><strong id="dashboard-status">--</strong></div>
+        <div class="status-item"><span>HTTP Port</span><strong id="http-port">--</strong></div>
+        <div class="status-item"><span>Remote API</span><strong id="remote-api">--</strong></div>
+        <div class="status-item"><span>WSS</span><strong id="wss">--</strong></div>
+        <div class="status-item"><span>Recommended Host</span><strong id="recommended-host">--</strong></div>
+        <div class="status-item"><span>Total Requests</span><strong id="req-total">0</strong></div>
+        <div class="status-item"><span>MCP Requests</span><strong id="req-mcp">0</strong></div>
+        <div class="status-item"><span>Other Requests</span><strong id="req-other">0</strong></div>
+        <div class="status-item"><span>Last Request</span><strong id="last-request">--</strong></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="events-header">
+        <h2>Events</h2>
+        <span id="event-count">0</span>
+      </div>
+      <div id="events" class="events"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Selected Event</h2>
+      <pre id="event-detail">Select an event to inspect payload.</pre>
+    </section>
+  </main>
+
+  <script>
+    const els = {
+      bitburnerStatus: document.getElementById("bitburner-status"),
+      dashboardStatus: document.getElementById("dashboard-status"),
+      httpPort: document.getElementById("http-port"),
+      remoteApi: document.getElementById("remote-api"),
+      wss: document.getElementById("wss"),
+      recommendedHost: document.getElementById("recommended-host"),
+      reqTotal: document.getElementById("req-total"),
+      reqMcp: document.getElementById("req-mcp"),
+      reqOther: document.getElementById("req-other"),
+      lastRequest: document.getElementById("last-request"),
+      eventCount: document.getElementById("event-count"),
+      events: document.getElementById("events"),
+      detail: document.getElementById("event-detail"),
+    };
+
+    let events = [];
+
+    function fmtTime(value) {
+      if (!value) return "--";
+      const d = new Date(value);
+      return Number.isNaN(d.valueOf()) ? "--" : d.toLocaleString();
+    }
+
+    function updateStatus(status) {
+      if (!status) return;
+      els.bitburnerStatus.textContent = status.bitburnerConnected ? "Connected" : "Disconnected";
+      els.httpPort.textContent = String(status.http?.port ?? "--");
+      els.remoteApi.textContent = `${status.remoteApi?.host ?? "--"}:${status.remoteApi?.port ?? "--"}`;
+      els.wss.textContent = status.remoteApi?.wssSupported ? "on" : "off";
+      els.recommendedHost.textContent = status.remoteApi?.recommendedHostname ?? "localhost";
+      els.reqTotal.textContent = String(status.requestCounts?.total ?? 0);
+      els.reqMcp.textContent = String(status.requestCounts?.mcp ?? 0);
+      els.reqOther.textContent = String(status.requestCounts?.nonMcp ?? 0);
+      els.lastRequest.textContent = fmtTime(status.lastRequestAt);
+    }
+
+    function renderEvents() {
+      els.eventCount.textContent = String(events.length);
+      if (!events.length) {
+        els.events.innerHTML = '<div class="empty">No events yet.</div>';
+        return;
+      }
+
+      els.events.innerHTML = events
+        .map((event) => {
+          const summary =
+            event.data?.method ||
+            event.data?.message ||
+            event.data?.path ||
+            event.data?.filename ||
+            event.data?.id ||
+            "(details)";
+          const state = event.data?.success === false ? "bad" : "good";
+          return `<button class="event-card ${state}" data-id="${event.id}">
+            <div class="event-top">
+              <span class="event-type">${event.type}</span>
+              <span class="event-time">${fmtTime(event.timestamp)}</span>
+            </div>
+            <div class="event-summary">${summary}</div>
+          </button>`;
+        })
+        .join("");
+
+      document.querySelectorAll(".event-card").forEach((button) => {
+        button.addEventListener("click", () => {
+          const id = button.getAttribute("data-id");
+          const event = events.find((item) => item.id === id);
+          if (!event) return;
+          els.detail.textContent = JSON.stringify(event, null, 2);
+        });
+      });
+    }
+
+    async function fetchStatus() {
+      const response = await fetch("/api/dashboard/status");
+      const data = await response.json();
+      updateStatus(data.result);
+    }
+
+    function connectEvents() {
+      const url = `ws://${window.location.hostname}:3002`;
+      const ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        els.dashboardStatus.textContent = "Connected";
+      };
+
+      ws.onmessage = (message) => {
+        const payload = JSON.parse(message.data);
+        if (payload.type === "initial") {
+          events = payload.data.events || [];
+          updateStatus(payload.data.status);
+          renderEvents();
+          return;
+        }
+        if (payload.type === "event") {
+          events.unshift(payload.data);
+          if (events.length > 500) events.pop();
+          renderEvents();
+        }
+      };
+
+      ws.onclose = () => {
+        els.dashboardStatus.textContent = "Disconnected";
+        setTimeout(connectEvents, 1500);
+      };
+
+      ws.onerror = () => {
+        els.dashboardStatus.textContent = "Error";
+      };
+    }
+
+    connectEvents();
+    fetchStatus().catch(() => {});
+    setInterval(() => fetchStatus().catch(() => {}), 5000);
+  </script>
+</body>
+</html>
